@@ -1,7 +1,7 @@
 name: runner-test
 on:
   push:
-    branches: [claude/project-thread-49zptj]
+    branches: ['claude/public-runner-*']
 permissions:
   contents: read
 jobs:
