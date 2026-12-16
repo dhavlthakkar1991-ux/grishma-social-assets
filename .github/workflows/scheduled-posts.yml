@@ -1,0 +1,87 @@
+# TEMPORARY (Dec 2026): GitHub Actions minutes for the private repos are used up until 1 Jan 2027, and Actions in a
+# public repo cost nothing. This workflow runs the SAME posting job as grishma-social-manager's scheduled-posts.yml:
+# it checks out that private repo (scripts + the post-queue branch) with a read/write token for that one repo, and
+# publishes only entries already approved in the queue. No posting code, captions or queue live in this public repo.
+# The full run log is saved to the private post-queue branch (logs/), not printed here; only ids and statuses are.
+# Remove this file and its secrets once the private repo runs again (Dhaval: "Convert to private once limit resets").
+#
+# Secrets (added by Dhaval in this repo's Settings > Secrets and variables > Actions):
+#   GSM_REPO_TOKEN   fine-grained token for ONLY grishma-social-manager, Contents: read and write
+#   META_PAGE_TOKEN  same value as in grishma-social-manager
+#   META_APP_SECRET  same value as in grishma-social-manager (if set there)
+name: Scheduled posts (temporary public runner)
+
+on:
+  schedule:
+    - cron: "5 7 * * *"    # 12:35 IST
+    - cron: "5 14 * * *"   # 19:35 IST
+  workflow_dispatch:
+    inputs:
+      check_only:
+        description: "true = only validate the queue and list pending posts"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scheduled-posts
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the private posting repo
+        uses: actions/checkout@v4
+        with:
+          repository: dhavlthakkar1991-ux/grishma-social-manager
+          token: ${{ secrets.GSM_REPO_TOKEN }}
+      - name: Check out the queue
+        uses: actions/checkout@v4
+        with:
+          repository: dhavlthakkar1991-ux/grishma-social-manager
+          ref: post-queue
+          path: queue
+          token: ${{ secrets.GSM_REPO_TOKEN }}
+      - name: Anything due?
+        id: due
+        run: |
+          node -e '
+            const q = require("./queue/queue.json");
+            const n = q.filter(e => e.status === "pending" && Date.parse(e.publish_at) <= Date.now()).length;
+            console.log(`${n} due`);
+            require("fs").appendFileSync(process.env.GITHUB_OUTPUT, `count=${n}\n`);'
+      - uses: actions/setup-node@v4
+        if: steps.due.outputs.count != '0' || inputs.check_only
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund --loglevel=error > /dev/null
+        if: steps.due.outputs.count != '0' || inputs.check_only
+      - name: Publish due posts (full log goes to the private repo)
+        if: steps.due.outputs.count != '0' || inputs.check_only
+        env:
+          META_PAGE_TOKEN: ${{ secrets.META_PAGE_TOKEN }}
+          META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
+          CHECK_ONLY: ${{ inputs.check_only }}
+        run: |
+          git -C queue config user.name "github-actions[bot]"
+          git -C queue config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          set +e
+          if [ "$CHECK_ONLY" = true ]; then node schedule.mjs queue --check > run.log 2>&1; else node schedule.mjs queue > run.log 2>&1; fi
+          rc=$?
+          set -e
+          # Public summary: entry ids, statuses and warnings only (no captions, comments or API replies).
+          grep -E '^(=== |::(warning|error)::|[0-9]+ pending:|Queue entry )' run.log | sed -E 's/^([0-9]+ pending):.*/\1/' || true
+          node -e '
+            const q = require("./queue/queue.json");
+            for (const e of q) if (e.status !== "pending" && Date.parse(e.publish_at) > Date.now() - 6 * 3600e3)
+              console.log(`${e.id}: ${e.status}`);'
+          mkdir -p queue/logs
+          cp run.log "queue/logs/$(date -u +%Y%m%dT%H%M%SZ)-public-run-${GITHUB_RUN_ID}.log"
+          git -C queue add logs
+          git -C queue commit -q -m "Log of public-runner run ${GITHUB_RUN_ID}" || true
+          for i in 1 2 3; do git -C queue pull -q --rebase origin post-queue && git -C queue push -q origin HEAD && break; sleep $((i*3)); done
+          exit $rc
