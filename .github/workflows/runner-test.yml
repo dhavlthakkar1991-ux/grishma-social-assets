@@ -1,0 +1,11 @@
+name: runner-test
+on:
+  push:
+    branches: [claude/project-thread-49zptj]
+permissions:
+  contents: read
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "public runner OK"; node --version
